@@ -9,6 +9,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -23,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
@@ -34,6 +36,8 @@ class MainActivity : ComponentActivity() {
     val pendingShare = MutableStateFlow<SharedInput?>(null)
     val actionMessage = MutableStateFlow("")
     val unlocked = MutableStateFlow(false)
+    val speechAllowed = MutableStateFlow(false)
+    private var afterSpeechPermission: (() -> Unit)? = null
     private var launchRequest: RecordingRequest? = null
     private var unlockPending = false
     private var lockChanging = false
@@ -49,8 +53,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private val filePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        actionMessage.value = if (granted) "기기 음성 엔진 권한을 허용했습니다." else "권한을 설정에서 변경할 수 있습니다."
-        if (granted) app.jobs.kick()
+        app.preferences.edit { putBoolean("speech_permission_denied", !granted) }
+        finishSpeechPermission()
+    }
+
+    private val speechSettings = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        finishSpeechPermission()
     }
 
     private val microphonePermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -112,13 +120,45 @@ class MainActivity : ComponentActivity() {
         app.jobs.kick()
     }
 
+    override fun onResume() {
+        super.onResume()
+        speechAllowed.value = app.hasSpeechPermission()
+        if (speechAllowed.value) app.jobs.kick()
+    }
+
     override fun onStop() {
         app.jobs.onActivityHidden()
         if (app.preferences.getBoolean("lock", false) && !unlockPending) unlocked.value = false
         super.onStop()
     }
 
-    fun requestFilePermission() { filePermission.launch(Manifest.permission.RECORD_AUDIO) }
+    fun requestFilePermission() = authorizeSpeech {}
+
+    fun authorizeSpeech(action: () -> Unit) {
+        if (app.hasSpeechPermission()) {
+            action()
+            app.jobs.kick()
+            return
+        }
+        if (afterSpeechPermission != null) return
+        afterSpeechPermission = action
+        if (app.preferences.getBoolean("speech_permission_denied", false) &&
+            !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+        ) {
+            speechSettings.launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        } else filePermission.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    private fun finishSpeechPermission() {
+        val action = afterSpeechPermission
+        afterSpeechPermission = null
+        speechAllowed.value = app.hasSpeechPermission()
+        if (speechAllowed.value) {
+            app.preferences.edit { remove("speech_permission_denied") }
+            action?.invoke()
+            app.jobs.kick()
+        } else actionMessage.value = "기기 음성 엔진 권한을 허용하면 대기 중인 전사를 시작합니다."
+    }
 
     fun requestUnlock(changeSetting: Boolean) {
         val keyguard = getSystemService(KeyguardManager::class.java)

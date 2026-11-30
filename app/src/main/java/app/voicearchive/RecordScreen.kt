@@ -45,6 +45,7 @@ private data class RecordView(val entry: Entry?, val cues: List<Cue>, val propos
 internal fun RecordScreen(
     app: ArchiveApplication, id: String, changes: Long, back: () -> Unit,
     message: (String) -> Unit, attach: () -> Unit, reconnect: () -> Unit,
+    speechAllowed: Boolean, authorizeSpeech: (() -> Unit) -> Unit, resumeTranscription: () -> Unit,
     extract: (Set<Long>) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -113,15 +114,17 @@ internal fun RecordScreen(
                 DropdownMenuItem({ Text("자막 비교본 가져오기") }, { menu = false; attach() })
                 if (media != null) DropdownMenuItem({ Text("원음 다시 전사") }, {
                     menu = false
-                    scope.launch {
-                        try {
-                            app.jobs.propose(entry)
-                            tab = 1
-                            message("재전사 결과를 열었습니다.")
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (error: Exception) {
-                            message(error.message?.takeIf { error is SpeechFailure } ?: "파일을 다시 전사할 수 없습니다.")
+                    authorizeSpeech {
+                        scope.launch {
+                            try {
+                                app.jobs.propose(entry)
+                                tab = 1
+                                message("재전사 결과를 열었습니다.")
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                message(error.message?.takeIf { error is SpeechFailure } ?: "파일을 다시 전사할 수 없습니다.")
+                            }
                         }
                     }
                 })
@@ -146,13 +149,15 @@ internal fun RecordScreen(
             Text(listOf(statusName(entry.status), entry.statusDetail).filter(String::isNotBlank).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall)
             if (entry.status == Status.RUNNING) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (entry.source in listOf(Source.FILE, Source.CALL_FILE) && canEdit &&
-                entry.status in listOf(Status.FAILED, Status.PAUSED, Status.PARTIAL)) {
-                Row {
-                    TextButton({
-                        scope.launch { withContext(Dispatchers.IO) { app.store.enqueue(id) }; app.jobs.kick() }
-                    }) { Text("전사 재개") }
-                    TextButton(reconnect) { Text("원본 다시 선택") }
+            if (entry.source in listOf(Source.FILE, Source.CALL_FILE) && canEdit) {
+                val needsPermission = !speechAllowed && entry.status == Status.QUEUED
+                val retryable =
+                    entry.status in listOf(Status.FAILED, Status.PAUSED, Status.PARTIAL)
+                if (needsPermission || retryable) {
+                    Row {
+                        TextButton(resumeTranscription) { Text(if (speechAllowed) "전사 재개" else "권한 허용 후 전사") }
+                        if (retryable) TextButton(reconnect) { Text("원본 다시 선택") }
+                    }
                 }
             }
         }

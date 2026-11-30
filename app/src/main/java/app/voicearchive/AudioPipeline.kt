@@ -14,6 +14,7 @@ import java.io.RandomAccessFile
 import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 const val ASR_RATE = 16_000
 
@@ -110,14 +111,19 @@ class MediaDecoder(private val context: Context) {
     suspend fun decode(
         uri: Uri,
         afterMs: Long,
-        windowMs: Int = 8_000,
+        windowMs: Int = 16_000,
         onDuration: (Long) -> Unit,
         onWindow: suspend (PcmWindow) -> Unit,
     ): Long {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
-            extractor.setDataSource(context, uri, null)
+            val asset = context.contentResolver.openAssetFileDescriptor(uri, "r")
+                ?: throw IllegalArgumentException("원본 파일을 열 수 없습니다. 원본을 다시 선택하세요.")
+            asset.use {
+                if (it.declaredLength < 0) extractor.setDataSource(it.fileDescriptor)
+                else extractor.setDataSource(it.fileDescriptor, it.startOffset, it.declaredLength)
+            }
             val track = (0 until extractor.trackCount).firstOrNull {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
             } ?: throw IllegalArgumentException("파일에 읽을 수 있는 음성 트랙이 없습니다.")
@@ -228,7 +234,7 @@ class MediaDecoder(private val context: Context) {
     }
 }
 
-private class DecoderWindows(
+internal class DecoderWindows(
     private val originUs: Long,
     private val afterMs: Long,
     windowMs: Int,
@@ -265,12 +271,16 @@ private class DecoderWindows(
         val relativeUs = if (ptsUs < originUs) 0 else ptsUs - originUs
         require(relativeUs <= 28L * 24 * 60 * 60 * 1_000_000) { "음성 트랙의 시간 정보가 지원 한도를 넘었습니다." }
         val absolute = relativeUs * ASR_RATE / 1_000_000
+        consumePcm(converted, absolute)
+    }
+
+    suspend fun consumePcm(converted: ShortArray, absolute: Long) {
         // Decoders can round PTS. Keep a continuous clock inside a small tolerance.
         if (absolute - cursor > ASR_RATE / 10) {
             flush()
             cursor = absolute
         }
-        var offset = if (cursor - absolute > ASR_RATE / 10 || absolute < afterMs * 16) {
+        var offset = if (cursor - absolute > ASR_RATE / 10 || absolute < afterMs * (ASR_RATE / 1_000)) {
             (cursor - absolute).coerceIn(0, converted.size.toLong()).toInt()
         } else 0
         while (offset < converted.size) {
@@ -279,20 +289,59 @@ private class DecoderWindows(
             count += copied
             offset += copied
             cursor += copied
-            if (count == window.size) flush()
+            if (count == window.size) flush(window.quietBoundary())
         }
     }
 
-    private suspend fun flush() {
-        if (count == 0) return
-        onWindow(PcmWindow((cursor - count) * 1_000 / ASR_RATE, cursor * 1_000 / ASR_RATE, window.copyOf(count)))
-        count = 0
+    private suspend fun flush(length: Int = count) {
+        if (length == 0) return
+        val start = cursor - count
+        onWindow(PcmWindow(start * 1_000 / ASR_RATE, (start + length) * 1_000 / ASR_RATE, window.copyOf(length)))
+        window.copyInto(window, endIndex = count, startIndex = length)
+        count -= length
     }
 
     suspend fun finish(): Long {
         flush()
         return cursor * 1_000 / ASR_RATE
     }
+}
+
+internal fun ShortArray.quietBoundary(): Int {
+    val step = ASR_RATE / 25
+    val searchStart = size * 3 / 4
+    if (size - searchStart < step) return size
+    var boundary = size
+    var lowestEnergy = Long.MAX_VALUE
+    for (end in size downTo searchStart + step step step) {
+        var energy = 0L
+        for (index in end - step until end) {
+            val sample = this[index].toInt()
+            energy += sample.toLong() * sample
+        }
+        if (energy < lowestEnergy) {
+            lowestEnergy = energy
+            boundary = end - step / 2
+        }
+    }
+    return boundary
+}
+
+internal fun PcmWindow.withFileSpeechGain(): PcmWindow {
+    var peak = 0
+    var energy = 0L
+    var activeSamples = 0
+    for (sample in audio) {
+        val level = abs(sample.toInt())
+        peak = maxOf(peak, level)
+        if (level < 120) continue
+        energy += level.toLong() * level
+        activeSamples++
+    }
+    if (activeSamples == 0 || peak >= 28_000) return this
+    val gain = minOf(3.0, 28_000.0 / peak, 2_400.0 / sqrt(energy.toDouble() / activeSamples))
+    if (gain <= 1.05) return this
+    return copy(audio = ShortArray(audio.size) { (audio[it] * gain).roundToInt().toShort() })
 }
 
 fun PcmWindow.hasSignal(): Boolean = audio.any { abs(it.toInt()) >= 120 }

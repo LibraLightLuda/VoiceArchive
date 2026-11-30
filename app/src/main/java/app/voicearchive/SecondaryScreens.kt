@@ -103,7 +103,7 @@ internal fun RecordList(
 }
 
 @Composable
-internal fun QueueScreen(records: List<ArchiveItem>, back: () -> Unit, open: (String) -> Unit, action: (String, Boolean) -> Unit) {
+internal fun QueueScreen(records: List<ArchiveItem>, speechAllowed: Boolean, back: () -> Unit, open: (String) -> Unit, action: (String, Boolean) -> Unit) {
     Heading("작업 대기열", back)
     val queue = records.filter {
         it.entry.source in listOf(Source.FILE, Source.CALL_FILE) && it.entry.status != Status.DONE
@@ -125,8 +125,11 @@ internal fun QueueScreen(records: List<ArchiveItem>, back: () -> Unit, open: (St
                     if (entry.statusDetail.isNotBlank()) Text(entry.statusDetail)
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         TextButton({ open(entry.id) }) { Text("상세") }
-                        val resume = entry.status in listOf(Status.PAUSED, Status.FAILED, Status.PARTIAL)
-                        TextButton({ action(entry.id, resume) }) { Text(if (resume) "다시 시도" else "일시정지") }
+                        val needsPermission = !speechAllowed && entry.status != Status.RUNNING
+                        val resume = needsPermission || entry.status in listOf(Status.PAUSED, Status.FAILED, Status.PARTIAL)
+                        TextButton({ action(entry.id, resume) }) {
+                            Text(if (needsPermission) "권한 허용 후 전사" else if (resume) "다시 시도" else "일시정지")
+                        }
                     }
                 }
             }
@@ -135,14 +138,26 @@ internal fun QueueScreen(records: List<ArchiveItem>, back: () -> Unit, open: (St
 }
 
 @Composable
-internal fun LinkScreen(
+internal fun ImportScreen(
+    language: String, selectLanguage: (String) -> Unit,
     text: String, update: (String) -> Unit, back: () -> Unit, open: (SourceLink) -> Unit, save: (SourceLink) -> Unit,
-    files: () -> Unit, playback: () -> Unit, download: (SourceLink) -> Unit,
+    files: () -> Unit, gallery: () -> Unit, call: () -> Unit, download: (SourceLink) -> Unit,
     downloadProgress: Pair<Long, Long?>?, cancel: () -> Unit,
 ) {
     val parsed = remember(text) { runCatching { parseLink(text) }.getOrNull() }
-    Heading("링크", back)
+    Heading("가져오기", back)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("전사 언어", style = MaterialTheme.typography.titleMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            languageOptions().forEach { (tag, name) -> FilterChip(language == tag, { selectLanguage(tag) }, { Text(name) }) }
+        }
+        Text("기기에서 가져오기", style = MaterialTheme.typography.titleLarge)
+        Button(files, Modifier.fillMaxWidth()) { Text("다운로드 · 파일 선택") }
+        OutlinedButton(gallery, Modifier.fillMaxWidth()) { Text("갤러리 동영상 선택") }
+        OutlinedButton(call, Modifier.fillMaxWidth()) { Text("통화 녹음 파일 선택") }
+        Hint("영상과 음성은 재생 없이 전사합니다. 계속 읽을 수 없는 원본은 앱에 복사합니다.")
+        HorizontalDivider()
+        Text("링크에서 가져오기", style = MaterialTheme.typography.titleLarge)
         OutlinedTextField(text, { update(it.take(4_096)) }, Modifier.fillMaxWidth(), label = { Text("HTTPS 주소 붙여넣기") },
             minLines = 2, maxLines = 4, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             isError = text.isNotBlank() && parsed == null)
@@ -168,12 +183,9 @@ internal fun LinkScreen(
             Text("받은 용량 · ${bytes / (1024 * 1024)} MB", style = MaterialTheme.typography.labelMedium)
             TextButton(cancel) { Text("다운로드 취소") }
         }
-        HorizontalDivider()
-        Text("음성을 가져오는 방법", style = MaterialTheme.typography.titleLarge)
-        Text("원본에서 허용된 재생 음성을 캡처하거나, 사용 권한이 있는 파일과 자막을 가져오세요.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedButton(files, Modifier.fillMaxWidth()) { Text("파일·자막 가져오기") }
-        OutlinedButton(playback, Modifier.fillMaxWidth()) { Text("허용된 재생 음성 캡처") }
+        if (parsed?.platform in setOf("YouTube", "Instagram")) {
+            Hint("원본 열기와 출처 저장을 지원합니다. 전사할 수 있는 영상이 기기에 있으면 위에서 선택하세요.")
+        }
     }
 }
 
@@ -202,7 +214,7 @@ internal fun TrashScreen(records: List<ArchiveItem>, back: () -> Unit, action: (
 @Composable
 internal fun SettingsScreen(
     lang: String, model: ModelState?, select: (String) -> Unit, check: () -> Unit, download: () -> Unit,
-    call: () -> Unit, trash: () -> Unit, app: ArchiveApplication, message: (String) -> Unit,
+    trash: () -> Unit, app: ArchiveApplication, message: (String) -> Unit,
     grantSpeech: () -> Unit, deviceLock: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -256,7 +268,6 @@ internal fun SettingsScreen(
         HorizontalDivider()
         Text("기록과 개인정보", style = MaterialTheme.typography.titleLarge)
         Text("기록은 기기에 저장됩니다. 원음 보관은 녹음 시작 시 선택하고, 외부 서비스로 보낼 내용은 내보내기에서 확인할 수 있습니다.")
-        OutlinedButton(call, Modifier.fillMaxWidth()) { Text("통화 녹음 파일 가져오기") }
         OutlinedButton(trash, Modifier.fillMaxWidth()) { Text("휴지통") }
         OutlinedButton(deviceLock, Modifier.fillMaxWidth()) { Text("앱 잠금 켜기 또는 끄기") }
         OutlinedButton({ backupMode = "export" }, Modifier.fillMaxWidth(), enabled = !working) { Text("암호화된 텍스트 백업 저장") }

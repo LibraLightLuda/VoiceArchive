@@ -69,7 +69,9 @@ private val dark = darkColorScheme(
 private val date = DateTimeFormatter.ofPattern("M월 d일 EEEE", Locale.KOREAN)
 private val hour = DateTimeFormatter.ofPattern("HH:mm")
 private val speechLanguages = linkedMapOf("ko-KR" to "한국어", "en-US" to "English", "ja-JP" to "日本語")
-private val fileTypes = arrayOf("audio/*", "video/*", "text/plain", "text/vtt", "application/x-subrip", "application/octet-stream")
+private val mediaTypes = arrayOf("audio/*", "video/*", "application/mp4", "application/ogg", "application/octet-stream")
+private val subtitleTypes = arrayOf("text/plain", "text/vtt", "application/x-subrip", "application/octet-stream")
+private val fileTypes = (mediaTypes + subtitleTypes).distinct().toTypedArray()
 
 @Composable
 fun ArchiveTheme(content: @Composable () -> Unit) {
@@ -95,6 +97,7 @@ fun ArchiveScreen(activity: MainActivity, app: ArchiveApplication) {
     val live by app.capture.collectAsStateWithLifecycle()
     val shared by activity.pendingShare.collectAsStateWithLifecycle()
     val message by activity.actionMessage.collectAsStateWithLifecycle()
+    val speechAllowed by activity.speechAllowed.collectAsStateWithLifecycle()
     var route by rememberSaveable { mutableStateOf("home") }
     var detail by rememberSaveable { mutableStateOf<String?>(null) }
     if (app.githubUpdatesEnabled) AnnounceGitHubUpdate(app) { version ->
@@ -111,8 +114,6 @@ fun ArchiveScreen(activity: MainActivity, app: ArchiveApplication) {
     var model by remember { mutableStateOf<ModelState?>(null) }
     var captureFrom by rememberSaveable { mutableStateOf<Source?>(null) }
     var importKind by rememberSaveable { mutableStateOf(Source.FILE) }
-    var importMethod by rememberSaveable { mutableStateOf<String?>(null) }
-    var sharedCopy by rememberSaveable { mutableStateOf(false) }
     var linkText by rememberSaveable { mutableStateOf("") }
     var attachingTo by rememberSaveable { mutableStateOf<String?>(null) }
     var reconnectTo by rememberSaveable { mutableStateOf<String?>(null) }
@@ -135,11 +136,15 @@ fun ArchiveScreen(activity: MainActivity, app: ArchiveApplication) {
 
     fun goTo(id: String) { route = "records"; detail = id }
     fun show(text: String) { scope.launch { snack.showSnackbar(text) } }
+    fun selectLanguage(selection: String) {
+        lang = selection
+        app.preferences.edit().putString("language", selection).apply()
+    }
     fun reloadModels() {
         model = null
         scope.launch { model = runCatching { app.speech.check(lang) }.getOrDefault(ModelState.UNAVAILABLE) }
     }
-    fun importUris(uris: List<Uri>, allowCopy: Boolean = false, kind: Source = importKind) {
+    fun importUris(uris: List<Uri>, kind: Source = importKind) {
         if (uris.isEmpty()) return
         val attach = attachingTo
         val reconnect = reconnectTo
@@ -148,6 +153,7 @@ fun ArchiveScreen(activity: MainActivity, app: ArchiveApplication) {
         scope.launch {
             busyImport = true
             var latest: String? = null
+            var needsSpeech = false
             var failures = 0
             var reason = ""
             try {
@@ -156,18 +162,27 @@ fun ArchiveScreen(activity: MainActivity, app: ArchiveApplication) {
                         if (reconnect != null) {
                             inputs.reconnect(reconnect, uri)
                             latest = reconnect
-                        } else latest = inputs.import(uri, lang, kind, allowCopy, attach)
+                            needsSpeech = true
+                        } else {
+                            val imported = inputs.import(uri, lang, kind, attach)
+                            latest = imported.id
+                            needsSpeech = needsSpeech || imported.needsSpeech
+                        }
                     } catch (stopped: CancellationException) {
                         throw stopped
                     } catch (error: Exception) {
                         failures++
-                        reason = error.message?.takeIf { error is IllegalArgumentException || error is SpeechFailure }
-                            ?: "파일의 형식 또는 접근 권한을 확인하세요."
+                        reason = when (error) {
+                            is SecurityException -> "파일을 읽을 권한이 없습니다. 파일 앱에서 다운로드한 원본을 다시 선택하세요."
+                            is IllegalArgumentException, is SpeechFailure -> error.message ?: "파일을 읽을 수 없습니다."
+                            else -> "파일을 열 수 없습니다. 다운로드가 완료됐는지 확인하세요."
+                        }
                     }
                 }
                 if (latest != null) {
                     if (uris.size == 1) goTo(latest) else { route = "queue"; detail = null }
                 }
+                if (needsSpeech && !speechAllowed) activity.requestFilePermission()
                 if (failures > 0) show(if (failures == 1) reason else "${failures}개 가져오기 실패 · $reason")
             } finally {
                 busyImport = false
@@ -182,7 +197,10 @@ fun ArchiveScreen(activity: MainActivity, app: ArchiveApplication) {
                 when (val result = linkMedia.import(link, lang, title) { read, total ->
                     linkProgress = read to total
                 }) {
-                    is LinkImport.Downloaded -> goTo(result.id)
+                    is LinkImport.Downloaded -> {
+                        goTo(result.id)
+                        if (!speechAllowed) activity.requestFilePermission()
+                    }
                     is LinkImport.Feed -> episodes = result.episodes
                 }
             } catch (cancelled: CancellationException) {
@@ -205,10 +223,17 @@ fun ArchiveScreen(activity: MainActivity, app: ArchiveApplication) {
         else importUris(listOf(uri))
     }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(50)) { uris ->
-        importUris(uris, allowCopy = true)
+        importUris(uris, Source.FILE)
     }
 
-    LaunchedEffect(lang) {
+    fun resumeTranscription(id: String) {
+        scope.launch {
+            withContext(Dispatchers.IO) { app.store.enqueue(id) }
+            activity.requestFilePermission()
+        }
+    }
+
+    LaunchedEffect(lang, speechAllowed) {
         model = null
         model = runCatching { app.speech.check(lang) }.getOrDefault(ModelState.UNAVAILABLE)
     }
@@ -253,29 +278,26 @@ fun ArchiveScreen(activity: MainActivity, app: ArchiveApplication) {
                 if (recordId != null) {
                     RecordScreen(
                         app, recordId, changes, { detail = null }, ::show,
-                        attach = { attachingTo = recordId; singlePicker.launch(fileTypes) },
-                        reconnect = { reconnectTo = recordId; singlePicker.launch(arrayOf("audio/*", "video/*")) },
+                        attach = { attachingTo = recordId; singlePicker.launch(subtitleTypes) },
+                        reconnect = { reconnectTo = recordId; singlePicker.launch(mediaTypes) },
+                        speechAllowed = speechAllowed, authorizeSpeech = activity::authorizeSpeech,
+                        resumeTranscription = { resumeTranscription(recordId) },
                         extract = { selected -> copyText(listOf(recordId), selected) },
                     )
                 } else when (route) {
                     "home" -> Home(
                         records, live, model, { captureFrom = Source.MIC },
-                        { importMethod = "일반 파일" }, { route = "link" }, { captureFrom = Source.PLAYBACK },
+                        { route = "import" }, { captureFrom = Source.PLAYBACK },
                         { route = "queue" }, { route = "settings" }, ::goTo,
                         { activity.command(it) },
                     )
                     "records" -> RecordList(records, query, { query = it }, favorites, { favorites = !favorites },
                         day, { day = it }, collection, { collection = it }, { route = "trash" }, ::goTo,
                         { ids -> copyText(ids) })
-                    "queue" -> QueueScreen(records, { route = "home" }, ::goTo, { id, resume ->
-                        scope.launch {
-                            if (resume) {
-                                withContext(Dispatchers.IO) { app.store.enqueue(id) }
-                                app.jobs.kick()
-                            } else app.jobs.pause(id)
-                        }
+                    "queue" -> QueueScreen(records, speechAllowed, { route = "home" }, ::goTo, { id, resume ->
+                        if (resume) resumeTranscription(id) else scope.launch { app.jobs.pause(id) }
                     })
-                    "link" -> LinkScreen(linkText, { linkText = it }, { route = "home" }, { link ->
+                    "import", "link" -> ImportScreen(lang, ::selectLanguage, linkText, { linkText = it }, { route = "home" }, { link ->
                         runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link.original))) }
                             .onFailure { show("이 링크를 열 수 있는 앱이 없습니다.") }
                     }, { link ->
@@ -285,8 +307,15 @@ fun ArchiveScreen(activity: MainActivity, app: ArchiveApplication) {
                             linkText = ""
                             goTo(id)
                         }
-                    }, { importMethod = "일반 파일" }, { captureFrom = Source.PLAYBACK },
-                        { pendingLink = it to null }, linkProgress, { linkJob?.cancel() })
+                    }, {
+                        importKind = Source.FILE
+                        documentPicker.launch(fileTypes)
+                    }, {
+                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                    }, {
+                        importKind = Source.CALL_FILE
+                        documentPicker.launch(mediaTypes)
+                    }, { pendingLink = it to null }, linkProgress, { linkJob?.cancel() })
                     "trash" -> TrashScreen(records, { route = "records" }, { id, erase ->
                         scope.launch {
                             withContext(Dispatchers.IO) {
@@ -295,17 +324,13 @@ fun ArchiveScreen(activity: MainActivity, app: ArchiveApplication) {
                             show(if (erase) "앱에서 기록을 삭제했습니다." else "기록을 복구했습니다.")
                         }
                     }, ::goTo)
-                    else -> SettingsScreen(lang, model, { selection ->
-                        lang = selection
-                        app.preferences.edit().putString("language", selection).apply()
-                    }, ::reloadModels, {
+                    else -> SettingsScreen(lang, model, ::selectLanguage, ::reloadModels, {
                         scope.launch {
                             runCatching { app.speech.install(lang) }
                                 .onSuccess { show("Android에 언어팩 설치를 요청했습니다."); reloadModels() }
                                 .onFailure { show(it.message ?: "언어팩을 요청할 수 없습니다.") }
                         }
-                    }, { importKind = Source.CALL_FILE; documentPicker.launch(arrayOf("audio/*", "video/*")) },
-                        { route = "trash" }, app, ::show, activity::requestFilePermission, { activity.requestUnlock(true) })
+                    }, { route = "trash" }, app, ::show, activity::requestFilePermission, { activity.requestUnlock(true) })
                 }
             }
         }
@@ -340,44 +365,19 @@ fun ArchiveScreen(activity: MainActivity, app: ArchiveApplication) {
                 }
             }, confirmButton = { TextButton({ episodes = emptyList() }) { Text("닫기") } })
     }
-    importMethod?.let {
-        AlertDialog(onDismissRequest = { importMethod = null }, title = { Text("무엇을 가져올까요?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton({
-                        importMethod = null; importKind = Source.FILE
-                        documentPicker.launch(fileTypes)
-                    }, Modifier.fillMaxWidth()) { Text("음성·영상·자막 파일") }
-                    OutlinedButton({
-                        importMethod = null; importKind = Source.FILE
-                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                    }, Modifier.fillMaxWidth()) { Text("갤러리 동영상") }
-                    OutlinedButton({
-                        importMethod = null; importKind = Source.CALL_FILE
-                        documentPicker.launch(arrayOf("audio/*", "video/*"))
-                    }, Modifier.fillMaxWidth()) { Text("기기에 저장된 통화 녹음 파일") }
-                }
-            }, confirmButton = { TextButton({ importMethod = null }) { Text("닫기") } })
-    }
     shared?.let { incoming ->
         AlertDialog(onDismissRequest = { activity.pendingShare.value = null }, title = { Text("공유한 항목 가져오기") },
             text = {
                 if (incoming.uris.isEmpty()) Text("공유한 링크 또는 텍스트를 확인한 후 저장합니다.")
-                else Column {
-                    Text("${incoming.uris.size}개 파일을 소리책에서 엽니다.")
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(sharedCopy, { sharedCopy = it })
-                        Text("읽기 권한 유지가 안 되는 파일은 앱에 복사")
-                    }
-                }
+                else Text("${incoming.uris.size}개 파일을 엽니다. 읽기 권한을 유지할 수 없는 파일은 앱에 복사합니다.")
             },
             confirmButton = {
                 TextButton({
                     activity.pendingShare.value = null
-                    if (incoming.uris.isNotEmpty()) importUris(incoming.uris, sharedCopy, Source.FILE)
+                    if (incoming.uris.isNotEmpty()) importUris(incoming.uris, Source.FILE)
                     else {
                         val text = incoming.text.orEmpty().trim()
-                        if (text.startsWith("https://")) { linkText = text; route = "link"; detail = null }
+                        if (text.startsWith("https://", ignoreCase = true)) { linkText = text; route = "import"; detail = null }
                         else scope.launch {
                             val id = ArchiveStore.id()
                             withContext(Dispatchers.IO) { app.store.create(Entry(id, "공유한 스크립트", Source.CAPTION, lang), listOf(Cue(text = text))) }
@@ -392,7 +392,7 @@ fun ArchiveScreen(activity: MainActivity, app: ArchiveApplication) {
 @Composable
 private fun Home(
     records: List<ArchiveItem>, live: CaptureState, model: ModelState?, microphone: () -> Unit,
-    files: () -> Unit, link: () -> Unit, playback: () -> Unit, queue: () -> Unit, settings: () -> Unit,
+    files: () -> Unit, playback: () -> Unit, queue: () -> Unit, settings: () -> Unit,
     detail: (String) -> Unit, service: (String) -> Unit,
 ) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(20.dp, 16.dp, 20.dp, 24.dp),
@@ -422,8 +422,7 @@ private fun Home(
         }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                HomeAction("파일", "영상·음성·자막", files, Modifier.weight(1f))
-                HomeAction("링크", "출처·원본 열기", link, Modifier.weight(1f))
+                HomeAction("가져오기", "파일·갤러리·링크", files, Modifier.weight(1f))
                 HomeAction("재생 음성", "지원 앱 캡처", playback, Modifier.weight(1f))
             }
         }

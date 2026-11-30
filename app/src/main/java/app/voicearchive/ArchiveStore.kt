@@ -362,7 +362,7 @@ class ArchiveStore(private val context: Context) : SQLiteOpenHelper(context, "vo
             put("media", uri)
             put("status", Status.QUEUED.name)
             put("detail", "")
-        }, "id=? AND deleted IS NULL AND status IN ('FAILED','PARTIAL','PAUSED')", arrayOf(id))
+        }, "id=? AND deleted IS NULL AND status IN ('FAILED','PARTIAL','PAUSED')", arrayOf(id)) == 1
     }
 
     fun removeOrphanedOriginals() {

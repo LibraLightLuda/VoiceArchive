@@ -109,7 +109,18 @@ class AndroidLocalSpeech(private val context: Context) : LocalSpeech {
         }
     }
 
-    override suspend fun transcribe(window: PcmWindow, language: String, partial: (String) -> Unit): String? {
+    override suspend fun transcribe(window: PcmWindow, language: String, partial: (String) -> Unit): String? =
+        transcribePcm(window, language, formatForReading = false, partial)
+
+    suspend fun transcribeFile(window: PcmWindow, language: String): String? =
+        transcribePcm(window.withFileSpeechGain(), language, formatForReading = true) {}
+
+    private suspend fun transcribePcm(
+        window: PcmWindow,
+        language: String,
+        formatForReading: Boolean,
+        partial: (String) -> Unit,
+    ): String? {
         check(Build.VERSION.SDK_INT >= 33 && available()) { "Android 13 이상의 온디바이스 음성 서비스가 필요합니다." }
         if (!window.hasSignal()) return null
         return recognizerLock.withLock {
@@ -120,9 +131,9 @@ class AndroidLocalSpeech(private val context: Context) : LocalSpeech {
                     pcm.asShortBuffer().put(window.audio)
                     source.writeBytes(pcm.array())
                     ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY).use { input ->
-                        withTimeoutOrNull(24_000) {
+                        withTimeoutOrNull(maxOf(24_000, window.endMs - window.startMs + 14_000)) {
                             if (Build.VERSION.SDK_INT < 33) throw SpeechFailure("이 입력에는 Android 13 이상이 필요합니다.")
-                            recognize(input, language, partial)
+                            recognize(input, language, formatForReading, partial)
                         }
                             ?: throw SpeechFailure("온디바이스 엔진의 응답 시간이 초과되었습니다.")
                     }.text
@@ -139,12 +150,14 @@ class AndroidLocalSpeech(private val context: Context) : LocalSpeech {
     private suspend fun recognize(
         input: ParcelFileDescriptor,
         language: String,
+        formatForReading: Boolean,
         partial: (String) -> Unit
     ): Answer = withContext(Dispatchers.Main.immediate) {
         val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
         try {
             suspendCancellableCoroutine { continuation ->
                 val results = mutableListOf<String>()
+                fun finish() = continuation.resume(Answer(results.joinToString(" ").ifBlank { null }))
                 recognizer.setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) = Unit
                     override fun onBeginningOfSpeech() = Unit
@@ -161,22 +174,30 @@ class AndroidLocalSpeech(private val context: Context) : LocalSpeech {
                     }
 
                     override fun onEndOfSegmentedSession() {
-                        if (continuation.isActive) continuation.resume(Answer(results.joinToString(" ").ifBlank { null }))
+                        if (continuation.isActive) finish()
                     }
 
                     override fun onResults(bundle: Bundle?) {
-                        if (continuation.isActive) continuation.resumeWithException(
-                            SpeechFailure("이 기기의 음성 엔진이 외부 오디오 인식 세션을 지원하지 않습니다.")
+                        if (!continuation.isActive) return
+                        if (results.isNotEmpty()) finish()
+                        else continuation.resumeWithException(
+                            SpeechFailure("이 기기의 음성 엔진이 파일 입력 전사를 지원하지 않습니다.")
                         )
                     }
 
                     override fun onError(error: Int) {
                         if (!continuation.isActive) return
-                        if (error == SpeechRecognizer.ERROR_NO_MATCH) continuation.resume(Answer(null))
+                        if (error == SpeechRecognizer.ERROR_NO_MATCH ||
+                            (error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT && results.isNotEmpty())
+                        ) finish()
                         else continuation.resumeWithException(SpeechFailure(message(error)))
                     }
                 })
                 recognizer.startListening(intent(language).apply {
+                    if (formatForReading) {
+                        putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY)
+                        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                    }
                     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, input)
                     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
                     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)

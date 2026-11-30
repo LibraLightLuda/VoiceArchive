@@ -1,5 +1,6 @@
 package app.voicearchive
 
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -32,6 +33,29 @@ class PipelineTest {
         assertArrayEquals(complete, separate)
         assertEquals(16_000, separate.size)
         assertTrue(separate.all { it.toInt() == 250 })
+    }
+
+    @Test fun fileSpeechSplitsInQuietRegionAndKeepsEverySample() = runBlocking {
+        val audio = ShortArray(18 * ASR_RATE) { 2_000 }
+        audio.fill(0, 13 * ASR_RATE, 14 * ASR_RATE)
+        val windows = mutableListOf<PcmWindow>()
+        val decoder = DecoderWindows(0, 0, 16_000) { windows.add(it) }
+        decoder.consumePcm(audio.copyOfRange(0, 15 * ASR_RATE), 0)
+        decoder.consumePcm(audio.copyOfRange(15 * ASR_RATE, audio.size), 15L * ASR_RATE)
+        assertEquals(18_000L, decoder.finish())
+        assertEquals(2, windows.size)
+        assertTrue(windows.first().endMs in 13_000..14_000)
+        assertEquals(windows.first().endMs, windows.last().startMs)
+        assertArrayEquals(audio, windows.first().audio + windows.last().audio)
+    }
+
+    @Test fun fileSpeechGainPreservesSilenceAndLimitsPeaks() {
+        val quiet = PcmWindow(0, 1, shortArrayOf(0, 200, -200))
+        assertArrayEquals(shortArrayOf(0, 600, -600), quiet.withFileSpeechGain().audio)
+        val loud = PcmWindow(0, 1, shortArrayOf(0, Short.MAX_VALUE, Short.MIN_VALUE))
+        assertSame(loud, loud.withFileSpeechGain())
+        val silent = PcmWindow(0, 1, ShortArray(16))
+        assertSame(silent, silent.withFileSpeechGain())
     }
 
     @Test fun timestampsAndSpeakersRoundTrip() {

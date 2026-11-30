@@ -7,6 +7,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +41,7 @@ class ArchiveApplication : Application() {
     val capture = MutableStateFlow(CaptureState())
     val jobs by lazy { TranscriptionQueue(this) }
     val preferences by lazy { getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    fun hasSpeechPermission() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     val ready by lazy {
         scope.async {
             store.recoverAfterExit()
@@ -63,7 +67,7 @@ class TranscriptionQueue(private val app: ArchiveApplication) {
                 if (worker?.isActive == true) return@withLock
                 worker = app.scope.launch {
                     try {
-                        while (visible.value && app.capture.value.id == null) {
+                        while (canProcess()) {
                             val entry = app.store.queued() ?: break
                             val work = app.scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) { transcribe(entry) }
                             coordinator.withLock {
@@ -79,12 +83,14 @@ class TranscriptionQueue(private val app: ArchiveApplication) {
                             activeWork = null
                             worker = null
                         }
-                        if (visible.value && app.capture.value.id == null && app.store.queued() != null) kick()
+                        if (canProcess() && app.store.queued() != null) kick()
                     }
                 }
             }
         }
     }
+
+    private fun canProcess() = visible.value && app.capture.value.id == null && app.hasSpeechPermission()
 
     suspend fun pause(id: String) {
         withContext(Dispatchers.IO) { app.store.pause(id) }
@@ -120,12 +126,7 @@ class TranscriptionQueue(private val app: ArchiveApplication) {
         if (!app.store.begin(entry.id, app.speech.name)) return
         var duration: Long? = null
         try {
-            if (app.speech.check(entry.language) != ModelState.READY) {
-                throw SpeechFailure("이 언어의 온디바이스 모델을 먼저 확인하거나 설치하세요.")
-            }
-            if (app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                throw SpeechFailure("기기 음성 엔진에 필요한 권한을 설정에서 허용한 뒤 전사를 재개하세요.")
-            }
+            requireFileSpeech(entry.language)
             val uri = app.store.mediaUri(entry) ?: throw SpeechFailure("연결된 원본 파일이 없습니다.")
             val fingerprint = sourceFingerprint(uri)
             if (!app.store.confirmFingerprint(entry.id, fingerprint)) {
@@ -137,7 +138,7 @@ class TranscriptionQueue(private val app: ArchiveApplication) {
                 app.store.updateDeclaredDuration(entry.id, declared)
             }) { window ->
                 ensureActiveJob()
-                val result = app.speech.transcribe(window, entry.language)
+                val result = app.speech.transcribeFile(window, entry.language)
                 val cue = result?.let { Cue(startMs = window.startMs, endMs = window.endMs, text = it) }
                 if (!app.store.checkpoint(entry.id, window.endMs, cue)) throw CancellationException()
             }
@@ -149,7 +150,7 @@ class TranscriptionQueue(private val app: ArchiveApplication) {
         } catch (failure: Exception) {
             val message = when (failure) {
                 is SpeechFailure, is IllegalArgumentException -> failure.message ?: "입력 파일을 확인하세요."
-                is SecurityException -> "원본 파일 또는 마이크 접근 권한을 다시 확인하세요."
+                is SecurityException -> "원본 읽기 권한이 만료되었습니다. 원본 다시 선택에서 같은 파일을 선택하세요."
                 else -> "음성 트랙을 디코딩하지 못했습니다. 지원 포맷 또는 원본 접근 상태를 확인하세요."
             }
             app.store.finishJob(entry.id, Status.FAILED, message, duration)
@@ -160,18 +161,29 @@ class TranscriptionQueue(private val app: ArchiveApplication) {
         if (!evaluating.compareAndSet(null, entry.id)) throw SpeechFailure("재인식이 이미 진행 중입니다.")
         try {
             if (app.capture.value.id != null) throw SpeechFailure("녹음을 마친 뒤 재인식하세요.")
-            if (app.speech.check(entry.language) != ModelState.READY) throw SpeechFailure("해당 언어 모델을 먼저 준비하세요.")
+            requireFileSpeech(entry.language)
             val uri = app.store.mediaUri(entry) ?: throw SpeechFailure("재인식할 원본 파일이 없습니다.")
             val proposal = mutableListOf<Cue>()
             decoder.decode(uri, 0, onDuration = {}) { window ->
                 ensureActiveJob()
-                app.speech.transcribe(window, entry.language)?.let {
+                app.speech.transcribeFile(window, entry.language)?.let {
                     proposal += Cue(startMs = window.startMs, endMs = window.endMs, text = it)
                 }
             }
             app.store.publishProposal(entry.id, proposal)
         } finally {
             evaluating.value = null
+        }
+    }
+
+    private suspend fun requireFileSpeech(language: String) {
+        if (!app.hasSpeechPermission()) throw SpeechFailure("전사를 시작하려면 기기 음성 엔진 권한을 허용하세요.")
+        when (app.speech.check(language)) {
+            ModelState.READY, ModelState.UNVERIFIED -> Unit
+            ModelState.DOWNLOAD, ModelState.PENDING ->
+                throw SpeechFailure("설정에서 해당 언어팩 설치를 완료한 뒤 전사를 다시 시도하세요.")
+            ModelState.UNAVAILABLE ->
+                throw SpeechFailure("이 언어의 파일 전사를 지원하는 Android 13 이상의 온디바이스 음성 서비스가 필요합니다.")
         }
     }
 
@@ -206,14 +218,15 @@ class TranscriptionQueue(private val app: ArchiveApplication) {
     }
 }
 
+data class ImportedFile(val id: String, val needsSpeech: Boolean)
+
 class Inputs(private val app: ArchiveApplication) {
     suspend fun import(
         uri: Uri,
         language: String,
         kind: Source = Source.FILE,
-        allowCopy: Boolean = false,
         attachedTo: String? = null,
-    ): String = withContext(Dispatchers.IO) {
+    ): ImportedFile = withContext(Dispatchers.IO) {
         app.ready.await()
         require(uri.scheme == "content") { "Android에서 제공한 파일을 선택하세요." }
         val title = displayName(uri)
@@ -228,9 +241,9 @@ class Inputs(private val app: ArchiveApplication) {
             if (attachedTo == null) app.store.create(Entry(id, title, Source.CAPTION, language,
                 durationMs = captions.maxOfOrNull { it.endMs ?: 0 } ?: 0), captions)
             else app.store.attachCaptions(attachedTo, captions)
-            return@withContext attachedTo ?: id
+            return@withContext ImportedFile(attachedTo ?: id, needsSpeech = false)
         }
-        val ref = keepSource(uri, id, allowCopy)
+        val ref = keepSource(uri, id)
         try {
             app.store.create(Entry(id, title, kind, language, media = ref, status = Status.QUEUED))
         } catch (failure: Exception) {
@@ -238,23 +251,36 @@ class Inputs(private val app: ArchiveApplication) {
             throw failure
         }
         app.jobs.kick()
-        id
+        ImportedFile(id, needsSpeech = true)
     }
 
     suspend fun reconnect(id: String, uri: Uri) = withContext(Dispatchers.IO) {
         require(uri.scheme == "content")
-        val ref = keepSource(uri, id, false)
-        app.store.replaceSource(id, ref)
+        val ref = keepSource(uri, ArchiveStore.id())
+        try {
+            require(app.store.replaceSource(id, ref)) { "이 작업에서는 원본을 바꿀 수 없습니다." }
+        } catch (failure: Exception) {
+            app.store.internalFile(ref)?.delete()
+            throw failure
+        }
         app.jobs.kick()
     }
 
-    private suspend fun keepSource(uri: Uri, id: String, allowCopy: Boolean): String {
-        open(uri).close()
-        runCatching {
-            app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    private suspend fun keepSource(uri: Uri, id: String): String {
+        val seekable = app.contentResolver.openAssetFileDescriptor(uri, "r")?.use { asset ->
+            try {
+                Os.lseek(asset.fileDescriptor, 0, OsConstants.SEEK_CUR)
+                true
+            } catch (_: ErrnoException) {
+                false
+            }
+        } ?: throw IllegalArgumentException("원본을 읽을 수 없습니다. 파일 앱에서 다시 선택하세요.")
+        if (seekable) {
+            runCatching {
+                app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            if (app.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }) return uri.toString()
         }
-        if (app.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }) return uri.toString()
-        require(allowCopy) { "이 파일의 읽기 권한을 유지할 수 없습니다. 파일을 다시 선택하거나 복사 옵션을 사용하세요." }
         app.store.originalDirectory.mkdirs()
         val file = File(app.store.originalDirectory, "$id.media")
         try {
