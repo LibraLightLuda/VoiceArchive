@@ -5,6 +5,10 @@
             android:name=".UpdateFileProvider"
             android:authorities="${applicationId}.updates"
             android:exported="false"
-            android:grantUriPermissions="true" />
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/github_update_paths" />
+        </provider>
     </application>
 </manifest>

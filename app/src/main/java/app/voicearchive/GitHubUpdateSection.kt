@@ -1,5 +1,7 @@
 package app.voicearchive
 
+import android.content.Intent
+import androidx.core.net.toUri
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -52,13 +54,21 @@ internal fun GitHubUpdateSection(app: ArchiveApplication, message: (String) -> U
                         if (intent.action == android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES) {
                             message("소리책의 앱 설치를 허용한 뒤 돌아와 설치를 다시 누르세요.")
                         }
-                    }.onFailure { message((it as? UpdateFailure)?.message ?: "Android 설치 화면을 열 수 없습니다.") }
+                    }.onFailure {
+                        message((it as? UpdateFailure)?.message ?: "Android 설치 화면을 열 수 없습니다. 브라우저에서 APK를 받아 설치하세요.")
+                    }
                 }
             }, Modifier.fillMaxWidth()) { Text("업데이트 설치") }
         }
         UpdatePhase.IDLE -> Unit
     }
     state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    if (release != null && state.phase in listOf(UpdatePhase.AVAILABLE, UpdatePhase.READY)) {
+        OutlinedButton({
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, release.url.toUri())) }
+                .onFailure { message("브라우저에서 VoiceArchive GitHub 릴리즈를 열어 APK를 받으세요.") }
+        }, Modifier.fillMaxWidth()) { Text("브라우저에서 APK 받기") }
+    }
     OutlinedButton({ app.scope.launch { updates.check(automatic = false) } }, Modifier.fillMaxWidth(),
         enabled = state.phase != UpdatePhase.CHECKING && state.phase != UpdatePhase.DOWNLOADING) { Text("최신 버전 확인") }
 }

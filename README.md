@@ -6,6 +6,8 @@
 
 [GitHub Releases](https://github.com/LibraLightLuda/VoiceArchive/releases/latest)에서 `VoiceArchive-<버전>.apk`를 받는다. 0.1.0에는 업데이트 화면이 없으므로 최초 0.1.1 업데이트는 GitHub APK를 직접 설치한다.
 
+설치 화면 열기에 실패하는 기존 버전에서는 GitHub에서 0.1.3 이상의 APK를 직접 내려받아 설치한다.
+
 0.1.1 이상 GitHub 빌드는 앱을 열 때 최신 공개 릴리스를 최대 6시간 간격으로 확인한다. **설정 → 앱 업데이트 → 최신 버전 확인**으로 즉시 확인할 수 있다. 새 버전이 나오면 앱에서 APK를 받은 뒤 Android 설치 화면으로 이동한다. 최초 설치 시 Android가 소리책의 앱 설치 허용을 요청할 수 있다.
 
 업데이트는 GitHub 자산의 SHA-256·크기와 APK의 서명·패키지·버전을 확인한다. 설치는 사용자가 Android에서 승인한다. GitHub 확인 요청에는 음성이나 기록을 포함하지 않는다.

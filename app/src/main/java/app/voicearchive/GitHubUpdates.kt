@@ -48,7 +48,7 @@ data class UpdateState(
     val error: String? = null,
 )
 
-class UpdateFileProvider : FileProvider(R.xml.github_update_paths)
+class UpdateFileProvider : FileProvider()
 
 internal fun readRelease(json: String, installed: String): GitHubRelease? {
     val release = JSONObject(json)
