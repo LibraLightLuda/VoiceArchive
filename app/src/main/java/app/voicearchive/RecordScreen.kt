@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 
 package app.voicearchive
 
@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
@@ -27,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -40,6 +42,9 @@ import kotlinx.coroutines.withContext
 
 private data class Edit(val before: List<Cue>, val after: List<Cue>)
 private data class RecordView(val entry: Entry?, val cues: List<Cue>, val proposal: List<Cue>, val attached: List<Cue>)
+private enum class TranscriptMode(val label: String) {
+    TIMELINE("타임라인"), FULL("전문"), SPEAKERS("발화자별"),
+}
 
 @Composable
 internal fun RecordScreen(
@@ -58,6 +63,7 @@ internal fun RecordScreen(
     var modal by rememberSaveable(id) { mutableStateOf<String?>(null) }
     var editing by remember(id) { mutableStateOf<Cue?>(null) }
     var tab by rememberSaveable(id) { mutableIntStateOf(0) }
+    var mode by rememberSaveable(id) { mutableStateOf(TranscriptMode.TIMELINE) }
     var selected by remember(id) { mutableStateOf(setOf<Long>()) }
     var selecting by rememberSaveable(id) { mutableStateOf(false) }
     LaunchedEffect(id, changes) {
@@ -79,9 +85,21 @@ internal fun RecordScreen(
         return
     }
     val cues = when (tab) { 1 -> loaded.proposal; 2 -> loaded.attached; else -> loaded.cues }
+    val fullText = remember(cues) { Documents.transcriptText(cues) }
     val canEdit = entry.deletedAt == null && entry.status !in listOf(Status.RUNNING, Status.CAPTURING)
     val media = remember(entry.media, entry.status) { app.store.mediaUri(entry).takeUnless { entry.status == Status.CAPTURING } }
     val playback = rememberPlayer(media)
+
+    fun clearSelection() {
+        selecting = false
+        selected = emptySet()
+    }
+
+    fun showVersion(version: Int) {
+        if (tab == version) return
+        clearSelection()
+        tab = version
+    }
 
     fun change(edit: Edit) {
         scope.launch {
@@ -108,9 +126,14 @@ internal fun RecordScreen(
             IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, "기록 작업") }
             DropdownMenu(menu, { menu = false }) {
                 DropdownMenuItem({ Text("제목 · 태그 · 메모") }, { menu = false; modal = "meta" })
-                DropdownMenuItem({ Text("구간 선택") }, { menu = false; selecting = !selecting; selected = emptySet() })
+                DropdownMenuItem({ Text("구간 선택") }, {
+                    menu = false
+                    mode = TranscriptMode.TIMELINE
+                    selecting = !selecting
+                    selected = emptySet()
+                })
                 DropdownMenuItem({ Text("검색 및 바꾸기") }, { menu = false; modal = "replace" })
-                DropdownMenuItem({ Text("화자 이름 바꾸기") }, { menu = false; modal = "speaker" })
+                DropdownMenuItem({ Text("발화자 이름 바꾸기") }, { menu = false; modal = "speaker" })
                 DropdownMenuItem({ Text("자막 비교본 가져오기") }, { menu = false; attach() })
                 if (media != null) DropdownMenuItem({ Text("원음 다시 전사") }, {
                     menu = false
@@ -118,7 +141,7 @@ internal fun RecordScreen(
                         scope.launch {
                             try {
                                 app.jobs.propose(entry)
-                                tab = 1
+                                showVersion(1)
                                 message("재전사 결과를 열었습니다.")
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
@@ -168,12 +191,21 @@ internal fun RecordScreen(
         if (playback != null) PlayerPanel(playback)
         if (loaded.proposal.isNotEmpty() || loaded.attached.isNotEmpty()) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilterChip(tab == 0, { tab = 0 }, { Text("편집본") })
-                if (loaded.proposal.isNotEmpty()) FilterChip(tab == 1, { tab = 1 }, { Text("재전사") })
-                if (loaded.attached.isNotEmpty()) FilterChip(tab == 2, { tab = 2 }, { Text("가져온 자막") })
+                FilterChip(tab == 0, { showVersion(0) }, { Text("편집본") })
+                if (loaded.proposal.isNotEmpty()) FilterChip(tab == 1, { showVersion(1) }, { Text("재전사") })
+                if (loaded.attached.isNotEmpty()) FilterChip(tab == 2, { showVersion(2) }, { Text("가져온 자막") })
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (choice in TranscriptMode.entries) {
+                FilterChip(mode == choice, {
+                    if (mode != choice) clearSelection()
+                    mode = choice
+                }, { Text(choice.label) })
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Button({ copyTranscript(context, fullText, message) }, enabled = fullText.isNotBlank()) { Text("전문 복사") }
             OutlinedButton({ modal = "export" }, enabled = cues.any { !it.bookmark }) {
                 Text(if (selected.isNotEmpty()) "선택 구간 내보내기" else "내보내기")
             }
@@ -184,35 +216,73 @@ internal fun RecordScreen(
             }
         }
         if (selecting) Text("${selected.size}개 선택", style = MaterialTheme.typography.labelMedium)
-        if (canEdit && tab == 0 && selecting && selected.isNotEmpty()) TextButton({ extract(selected) }) {
-            Text("선택 텍스트를 새 기록에 복사")
+        if (canEdit && tab == 0 && selecting && selected.isNotEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                TextButton({ modal = "assignSpeaker" }) { Text("발화자 지정") }
+                TextButton({ extract(selected) }) { Text("새 기록에 복사") }
+            }
         }
-        if (cues.isEmpty()) Hint(if (entry.status == Status.CAPTURING) "확정한 발화가 이곳에 표시됩니다." else "저장된 자막이 없습니다.")
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(cues, key = Cue::key) { cue ->
-                val isCurrent = playback != null && cue.startMs != null && cue.endMs != null &&
-                    playback.position in cue.startMs until cue.endMs
-                Card(colors = CardDefaults.cardColors(containerColor =
-                    if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer)) {
-                    Column(Modifier.fillMaxWidth().padding(12.dp, 7.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (selecting && !cue.bookmark) Checkbox(cue.key in selected, {
-                                selected = if (it) selected + cue.key else selected - cue.key
-                            })
-                            val start = cue.startMs
-                            if (start != null) TextButton({
-                                playback?.playFrom(start)
-                            }, enabled = playback != null) { Text(clock(start)) }
-                            if (cue.speaker.isNotBlank()) Text(cue.speaker, style = MaterialTheme.typography.labelLarge)
-                            Spacer(Modifier.weight(1f))
-                            if (start != null && cue.endMs != null && cue.endMs > start && playback != null)
-                                TextButton({ playback.playFrom(start, cue.endMs) }) { Text("반복") }
-                            if (tab == 0 && canEdit && !cue.bookmark) IconButton({ editing = cue }) {
-                                Icon(Icons.Default.Edit, "구간 편집")
+        val hasContent = if (mode == TranscriptMode.TIMELINE) cues.isNotEmpty() else fullText.isNotBlank()
+        if (!hasContent) Hint(if (entry.status == Status.CAPTURING) "확정한 발화가 이곳에 표시됩니다." else "저장된 자막이 없습니다.")
+        val speakers = remember(cues, mode) {
+            if (mode == TranscriptMode.SPEAKERS) Documents.transcriptBySpeaker(cues).entries.toList() else emptyList()
+        }
+        key(tab, mode) {
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (mode) {
+                    TranscriptMode.FULL -> if (hasContent) item {
+                        SelectionContainer {
+                            Text(fullText, Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                    TranscriptMode.SPEAKERS -> {
+                        if (hasContent && tab == 0 && canEdit) item {
+                            TextButton({
+                                mode = TranscriptMode.TIMELINE
+                                clearSelection()
+                                selecting = true
+                                message("구간을 선택한 뒤 발화자 지정을 누르세요.")
+                            }) { Text("구간에 발화자 지정") }
+                        }
+                        items(speakers, key = { it.key }) { (speaker, text) ->
+                            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(speaker.ifBlank { "발화자 미지정" }, Modifier.weight(1f),
+                                        style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    TextButton({ copyTranscript(context, text, message) }) { Text("복사") }
+                                }
+                                SelectionContainer { Text(text, style = MaterialTheme.typography.bodyLarge) }
                             }
                         }
-                        Text(cue.text, Modifier.padding(bottom = 7.dp), style = MaterialTheme.typography.bodyLarge)
+                    }
+                    TranscriptMode.TIMELINE -> items(cues, key = Cue::key) { cue ->
+                        val isCurrent = playback != null && cue.startMs != null && cue.endMs != null &&
+                            playback.position in cue.startMs until cue.endMs
+                        Card(colors = CardDefaults.cardColors(containerColor =
+                            if (isCurrent) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer)) {
+                            Column(Modifier.fillMaxWidth().padding(12.dp, 7.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (selecting && !cue.bookmark) Checkbox(cue.key in selected, {
+                                        selected = if (it) selected + cue.key else selected - cue.key
+                                    })
+                                    val start = cue.startMs
+                                    if (start != null) TextButton({
+                                        playback?.playFrom(start)
+                                    }, enabled = playback != null) { Text(clock(start)) }
+                                    if (cue.speaker.isNotBlank()) Text(cue.speaker,
+                                        style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Spacer(Modifier.weight(1f))
+                                    if (start != null && cue.endMs != null && cue.endMs > start && playback != null)
+                                        TextButton({ playback.playFrom(start, cue.endMs) }) { Text("반복") }
+                                    if (tab == 0 && canEdit && !cue.bookmark) IconButton({ editing = cue }) {
+                                        Icon(Icons.Default.Edit, "구간 편집")
+                                    }
+                                }
+                                Text(cue.text, Modifier.padding(bottom = 7.dp), style = MaterialTheme.typography.bodyLarge)
+                            }
+                        }
                     }
                 }
             }
@@ -225,7 +295,7 @@ internal fun RecordScreen(
         AlertDialog(onDismissRequest = { editing = null }, title = { Text("구간 편집") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(speaker, { speaker = it.take(100) }, label = { Text("화자 이름") }, singleLine = true)
+                    OutlinedTextField(speaker, { speaker = it.take(100) }, label = { Text("발화자 이름") }, singleLine = true)
                     OutlinedTextField(words, { words = it.take(100_000) }, label = { Text("텍스트") }, minLines = 3, maxLines = 8)
                 }
             }, confirmButton = {
@@ -250,6 +320,23 @@ internal fun RecordScreen(
             message("${before.size}개 구간을 수정했습니다.")
             modal = null
         }
+        "assignSpeaker" -> {
+            val before = loaded.cues.filter { !it.bookmark && it.key in selected }
+            var name by rememberSaveable { mutableStateOf("") }
+            AlertDialog(onDismissRequest = { modal = null }, title = { Text("발화자 지정") },
+                text = {
+                    OutlinedTextField(name, { name = it.take(100) }, label = { Text("발화자 이름") }, singleLine = true,
+                        supportingText = { Text("이름을 비우면 발화자 미지정으로 표시됩니다.") })
+                },
+                confirmButton = {
+                    TextButton({
+                        change(Edit(before, before.map { it.copy(speaker = name.trim(), edited = true) }))
+                        modal = null
+                        clearSelection()
+                        mode = TranscriptMode.SPEAKERS
+                    }, enabled = before.isNotEmpty()) { Text("저장") }
+                }, dismissButton = { TextButton({ modal = null }) { Text("취소") } })
+        }
         "proposal" -> AlertDialog(onDismissRequest = { modal = null }, title = { Text("재전사 문장 적용") },
             text = { Text("시간 범위가 일치하고 편집하지 않은 문장과 새 구간을 적용합니다. 수정한 텍스트와 화자명은 보존됩니다.") },
             confirmButton = {
@@ -258,7 +345,7 @@ internal fun RecordScreen(
                         val count = withContext(Dispatchers.IO) { app.store.applyProposal(id) }
                         message("${count}개 구간을 적용했습니다.")
                         modal = null
-                        tab = 0
+                        showVersion(0)
                     }
                 }) { Text("적용") }
             }, dismissButton = { TextButton({ modal = null }) { Text("취소") } })
@@ -271,6 +358,13 @@ internal fun RecordScreen(
             }, dismissButton = { TextButton({ modal = null }) { Text("취소") } })
         "export" -> ExportDialog(entry, cues.filter { selected.isEmpty() || it.key in selected }, { modal = null }, message)
     }
+}
+
+private fun copyTranscript(context: Context, text: String, message: (String) -> Unit) {
+    val copied = runCatching {
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("소리책", text))
+    }.isSuccess
+    message(if (copied) "텍스트를 복사했습니다." else "클립보드에 복사할 수 없습니다. 내보내기에서 TXT로 저장하세요.")
 }
 
 @Composable
@@ -455,10 +549,7 @@ private fun ExportDialog(entry: Entry, cues: List<Cue>, close: () -> Unit, messa
                 TextButton({
                     val text = shareText()
                     if (text.toByteArray().size > 220_000) message("텍스트가 깁니다. 파일로 저장하세요.")
-                    else {
-                        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("소리책", text))
-                        message("텍스트를 복사했습니다.")
-                    }
+                    else copyTranscript(context, text, message)
                 }) { Text("복사") }
                 TextButton({
                     val text = shareText()

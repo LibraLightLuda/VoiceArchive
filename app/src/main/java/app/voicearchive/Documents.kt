@@ -36,7 +36,7 @@ object Documents {
     }
 
     fun render(entry: Entry, cues: List<Cue>, format: ExportFormat, time: Boolean, speakers: Boolean): String {
-        val content = cues.filter { !it.bookmark && it.text.isNotBlank() }
+        val content = transcriptCues(cues)
         return when (format) {
             ExportFormat.TXT -> content.joinToString("\n\n") { display(it, time, speakers) }
             ExportFormat.MD -> "# ${entry.title.replace('\n',' ')}\n\n" + content.joinToString("\n\n") { display(it, time, speakers) }
@@ -66,6 +66,21 @@ object Documents {
             }
         }
     }
+
+    fun transcriptText(cues: List<Cue>): String = buildString {
+        var previous: Cue? = null
+        for (cue in transcriptCues(cues)) {
+            previous?.let { append(if (it.startMs != null && cue.startMs != null) " " else "\n\n") }
+            append(cue.text.trim())
+            previous = cue
+        }
+    }
+
+    fun transcriptBySpeaker(cues: List<Cue>): Map<String, String> = transcriptCues(cues)
+        .groupBy { it.speaker.trim() }
+        .mapValues { (_, lines) -> transcriptText(lines) }
+
+    private fun transcriptCues(cues: List<Cue>) = cues.filter { !it.bookmark && it.text.isNotBlank() }
 
     private fun display(cue: Cue, time: Boolean, speakers: Boolean) = buildString {
         if (time && cue.startMs != null) append("[${clock(cue.startMs)}] ")

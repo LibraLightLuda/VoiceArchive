@@ -79,6 +79,23 @@ class PipelineTest {
         }
     }
 
+    @Test fun transcriptViewsShareTextAndKeepSpeakerOrder() {
+        val cues = listOf(
+            Cue(startMs = 0, endMs = 1000, text = " 안녕하세요. ", speaker = "민지"),
+            Cue(startMs = 1000, endMs = 2000, text = "반갑습니다.", speaker = "준"),
+            Cue(startMs = 2000, endMs = 3000, text = "시작할까요?", speaker = "민지"),
+            Cue(startMs = 3000, endMs = 4000, text = "좋습니다."),
+            Cue(text = "책갈피", bookmark = true, speaker = "민지"),
+            Cue(text = "  ", speaker = "민지"),
+        )
+        assertEquals("안녕하세요. 반갑습니다. 시작할까요? 좋습니다.", Documents.transcriptText(cues))
+        val speakers = Documents.transcriptBySpeaker(cues)
+        assertEquals(listOf("민지", "준", ""), speakers.keys.toList())
+        assertEquals("안녕하세요. 시작할까요?", speakers["민지"])
+        assertEquals("좋습니다.", speakers[""])
+        assertEquals("첫 문단\n\n다음 문단", Documents.transcriptText(listOf(Cue(text = "첫 문단"), Cue(text = "다음 문단"))))
+    }
+
     @Test fun linkStripsPrivateQueryAndRefusesCredentials() {
         assertEquals("https://www.youtube.com/watch?v=AbCde_12345",
             parseLink("https://www.youtube.com/watch?v=AbCde_12345&si=tracking#chapter").saved)
