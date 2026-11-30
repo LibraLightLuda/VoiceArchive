@@ -1,0 +1,7 @@
+.gradle/
+.kotlin/
+**/build/
+local.properties
+**/libs/*.aar
+*.jks
+dist/
