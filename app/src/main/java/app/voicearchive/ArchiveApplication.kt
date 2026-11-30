@@ -30,6 +30,8 @@ import java.security.MessageDigest
 import java.util.Locale
 
 class ArchiveApplication : Application() {
+    val githubUpdatesEnabled: Boolean get() = resources.getBoolean(R.bool.github_updates)
+    val githubUpdates by lazy { GitHubUpdates(this) }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val store by lazy { ArchiveStore(this) }
     val speech by lazy { AndroidLocalSpeech(this) }

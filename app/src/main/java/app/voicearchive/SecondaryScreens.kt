@@ -262,6 +262,7 @@ internal fun SettingsScreen(
         OutlinedButton({ backupMode = "export" }, Modifier.fillMaxWidth(), enabled = !working) { Text("암호화된 텍스트 백업 저장") }
         OutlinedButton({ backupMode = "restore" }, Modifier.fillMaxWidth(), enabled = !working) { Text("백업에서 기록 복원") }
         if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (app.githubUpdatesEnabled) GitHubUpdateSection(app, message)
     }
     backupMode?.let { mode ->
         val saving = mode == "export"

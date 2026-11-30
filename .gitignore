@@ -5,3 +5,4 @@ local.properties
 **/libs/*.aar
 *.jks
 dist/
+/.signing/

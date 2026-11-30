@@ -97,6 +97,12 @@ fun ArchiveScreen(activity: MainActivity, app: ArchiveApplication) {
     val message by activity.actionMessage.collectAsStateWithLifecycle()
     var route by rememberSaveable { mutableStateOf("home") }
     var detail by rememberSaveable { mutableStateOf<String?>(null) }
+    if (app.githubUpdatesEnabled) AnnounceGitHubUpdate(app) { version ->
+        if (snack.showSnackbar("새 버전 ${version}을 받을 수 있습니다.", actionLabel = "설정") == SnackbarResult.ActionPerformed) {
+            detail = null
+            route = "settings"
+        }
+    }
     var query by rememberSaveable { mutableStateOf("") }
     var favorites by rememberSaveable { mutableStateOf(false) }
     var day by rememberSaveable { mutableStateOf<String?>(null) }

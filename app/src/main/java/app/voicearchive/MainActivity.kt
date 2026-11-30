@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 data class SharedInput(val uris: List<Uri>, val text: String?)
 data class RecordingRequest(val source: Source, val language: String, val keep: Boolean, val asr: Boolean)
@@ -106,6 +107,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (app.githubUpdatesEnabled) app.scope.launch { app.githubUpdates.check(automatic = true) }
         app.jobs.visible.value = true
         app.jobs.kick()
     }

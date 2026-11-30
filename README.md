@@ -2,6 +2,14 @@
 
 개인 음성 기록, 로컬 전사, 자막 편집을 위한 Android 앱. Kotlin·Compose Material 3·SQLite·Media3 기반. 패키지는 `app.voicearchive`. Android 10(API 29) 이상에서 설치를 대상으로 하며, PCM 온디바이스 전사는 Android 13(API 33) 이상 및 호환 기기 음성 서비스와 언어팩이 필요하다.
 
+## 설치와 업데이트
+
+[GitHub Releases](https://github.com/LibraLightLuda/VoiceArchive/releases/latest)에서 `VoiceArchive-<버전>.apk`를 받는다. 0.1.0에는 업데이트 화면이 없으므로 최초 0.1.1 업데이트는 GitHub APK를 직접 설치한다.
+
+0.1.1 이상 GitHub 빌드는 앱을 열 때 최신 공개 릴리스를 최대 6시간 간격으로 확인한다. **설정 → 앱 업데이트 → 최신 버전 확인**으로 즉시 확인할 수 있다. 새 버전이 나오면 앱에서 APK를 받은 뒤 Android 설치 화면으로 이동한다. 최초 설치 시 Android가 소리책의 앱 설치 허용을 요청할 수 있다.
+
+업데이트는 GitHub 자산의 SHA-256·크기와 APK의 서명·패키지·버전을 확인한다. 설치는 사용자가 Android에서 승인한다. GitHub 확인 요청에는 음성이나 기록을 포함하지 않는다.
+
 ## 사용
 
 1. 설정에서 한국어·영어·일본어 중 언어를 고르고 설치 상태를 확인한다. 지원되는 언어팩은 앱에서 Android에 다운로드를 요청할 수 있다.
@@ -16,10 +24,12 @@
 JDK 17, Android SDK 36, AGP 8.13.0, Gradle 8.14.3을 사용했다. 이 조합과 AndroidX 버전은 현재 작업 환경에서 확인 가능한 의존성을 바탕으로 고정했다. 테스트 서명이 별도로 필요하면 `VOICE_ARCHIVE_DEBUG_KEYSTORE`에 테스트용 Android 디버그 키 경로를 설정한다.
 
 ```powershell
-.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest :app:lintDebug :app:assembleDebugAndroidTest :app:bundleRelease
+.\gradlew.bat :app:assembleGithubDebug :app:testGithubDebugUnitTest :app:lintGithubDebug :app:assembleGithubDebugAndroidTest :app:assembleGithubRelease :app:bundlePlayRelease
 ```
 
-디버그 APK 경로는 `app/build/outputs/apk/debug/app-debug.apk`, 배포 서명 전 AAB는 `app/build/outputs/bundle/release/app-release.aab`다. 휴대전화 또는 호환 에뮬레이터가 연결된 환경에서 `:app:connectedDebugAndroidTest`로 저장소 통합 테스트를 실행한다.
+`github` 빌드는 앱 업데이트 기능과 APK 설치 권한을 포함한다. `play` 빌드에서는 해당 기능과 설치 권한이 제외된다. 휴대전화 또는 호환 에뮬레이터가 연결된 환경에서 `:app:connectedGithubDebugAndroidTest`로 저장소 통합 테스트를 실행한다.
+
+GitHub에 배포할 때는 `versionCode`와 `versionName`을 올리고 같은 앱 서명 키로 `githubRelease` APK를 서명한다. `v<versionName>` 태그로 정식 릴리스를 만들고 `VoiceArchive-<versionName>.apk`를 릴리스 자산으로 첨부한다. APK 파일과 태그가 이 규칙과 일치해야 앱에서 업데이트를 찾을 수 있다.
 
 ## 기획 문서 대비 구현 상태
 
@@ -47,4 +57,4 @@ JDK 17, Android SDK 36, AGP 8.13.0, Gradle 8.14.3을 사용했다. 이 조합과
 - JVM 테스트 6개가 실패·오류·건너뜀 없이 통과했다. WAV 기록과 복구, 스트리밍 리샘플링, 한국어 자막 시간, 시간 없는 스크립트, URL 전달 시 쿼리 제거, 비공개 주소 차단을 검증했다.
 - 이 프로젝트의 SQLite DDL 및 한글 중간 문자열 검색을 호스트 SQLite에서 확인했다. 체크포인트 중복 방지, 사용자 편집 보존, 휴지통·검색, 병합 타임스탬프를 다루는 Android 계측 테스트 4개는 빌드까지 확인했다.
 - Android Lint 오류 0개, 경고 10개다. APK v2 서명 및 16KiB ZIP 정렬, 포함된 각 ABI의 네이티브 라이브러리 ELF LOAD 정렬을 검사했다.
-- 배포본은 테스트용 `dist/VoiceArchive-0.1.0-debug.apk`다. SHA-256은 `F4BD2C4345B0A26F7EDC70C51AE2D7D6A6D5C27A54FF6B7E269425485BC27C47`이다. 기기 설치와 Play 제출·심사는 별도 게이트로 남아 있다.
+- 초기 배포와 이후 GitHub APK는 0.1.0 테스트 APK와 동일한 서명 인증서를 사용한다. 기기 설치와 Play 제출·심사는 별도 검증 단계다.
